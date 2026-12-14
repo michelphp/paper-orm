@@ -45,12 +45,26 @@ final class SchemaDiffGenerator
         ];
     }
 
+    /**
+     * The down migration undoes the up migration in the reverse order: each
+     * step of the up migration gives its own down statements (a step), and
+     * the steps are played from the last one to the first one. An index is
+     * then dropped before its column, a table after the tables created after it.
+     *
+     * Foreign keys go around the other statements: the up migration drops the
+     * foreign keys first (a column used by a foreign key cannot be dropped) and
+     * adds them last (their columns and tables exist); the down migration drops
+     * the added foreign keys first and creates the dropped ones again last, once
+     * their columns and tables are back.
+     */
     private function diff(array $tables, SchemaInterface $schema, array $tablesExist): array
     {
         $sqlUp = [];
-        $sqlDown = [];
+        $downSteps = [];
+        $sqlForeignKeyDropUp = [];
         $sqlForeignKeyUp = [];
-        $sqlForeignKeyDown = [];
+        $foreignKeyDownSteps = [];
+        $foreignKeyRecreateDownSteps = [];
         foreach ($tables as $tableName => $tableData) {
             /**
              * @var array<Column> $columns
@@ -72,9 +86,10 @@ final class SchemaDiffGenerator
 
             if (!in_array($tableName, $tablesExist)) {
                 $sqlUp[] = $schema->createTable($tableName, $columnsToAdd);
+                $downSteps[] = [$schema->dropTable($tableName)];
                 foreach ($indexesToAdd as $index) {
                     $sqlUp[] = $schema->createIndex($index);
-                    $sqlDown[] = $schema->dropIndex($index);
+                    $downSteps[] = [$schema->dropIndex($index)];
                 }
 
                 foreach ($foreignKeyToAdd as $foreignKey) {
@@ -82,35 +97,33 @@ final class SchemaDiffGenerator
                         $sqlForeignKeyUp[] = $schema->createForeignKeyConstraint($tableName, $foreignKey);
                     }
                     if ($schema->supportsDropForeignKey()) {
-                        $sqlForeignKeyDown[] = $schema->dropForeignKeyConstraints($tableName, $foreignKey->getName());
+                        $foreignKeyDownSteps[] = [$schema->dropForeignKeyConstraints($tableName, $foreignKey->getName())];
                     }
                 }
-
-                $sqlDown[] = $schema->dropTable($tableName);
                 continue;
             }
 
             foreach ($columnsToAdd as $column) {
                 $sqlUp[] = $schema->addColumn($tableName, $column);
                 if ($schema->supportsDropColumn()) {
-                    $sqlDown[] = $schema->dropColumn($tableName, $column);
+                    $downSteps[] = [$schema->dropColumn($tableName, $column)];
                 } else {
-                    $sqlDown[] = sprintf(
+                    $downSteps[] = [sprintf(
                         '-- Drop column %s is not supported with %s. You might need to manually drop the column.',
                         $column->getName(),
                         get_class($schema)
-                    );
+                    )];
                 }
             }
 
 
             foreach ($indexesToDelete as $index) {
                 $sqlUp[] = $schema->dropIndex($index);
-                $sqlDown[] = $schema->createIndex($diff->getOriginalIndex($index->getName()));
+                $downSteps[] = [$schema->createIndex($diff->getOriginalIndex($index->getName()))];
             }
             foreach ($indexesToAdd as $index) {
                 $sqlUp[] = $schema->createIndex($index);
-                $sqlDown[] = $schema->dropIndex($index);
+                $downSteps[] = [$schema->dropIndex($index)];
             }
 
             foreach ($foreignKeyToAdd as $foreignKey) {
@@ -118,14 +131,14 @@ final class SchemaDiffGenerator
                     $sqlUp[] = $schema->createForeignKeyConstraint($tableName, $foreignKey);
                 }
                 if ($schema->supportsDropForeignKey()) {
-                    $sqlDown[] = $schema->dropForeignKeyConstraints($tableName, $foreignKey->getName());
+                    $downSteps[] = [$schema->dropForeignKeyConstraints($tableName, $foreignKey->getName())];
                 }
             }
 
             foreach ($columnsToUpdate as $column) {
                 if ($schema->supportsModifyColumn()) {
                     $sqlUp[] = $schema->modifyColumn($tableName, $column);
-                    $sqlDown[] = $schema->modifyColumn($tableName, $diff->getOriginalColumn($column->getName()));
+                    $downSteps[] = [$schema->modifyColumn($tableName, $diff->getOriginalColumn($column->getName()))];
                 } else {
                     $sqlUp[] = sprintf(
                         '-- Modify column %s is not supported with %s. Consider creating a new column and migrating the data.',
@@ -138,7 +151,7 @@ final class SchemaDiffGenerator
             foreach ($columnsToDelete as $column) {
                 if ($schema->supportsDropColumn()) {
                     $sqlUp[] = $schema->dropColumn($tableName, $column);
-                    $sqlDown[] = $schema->addColumn($tableName, $diff->getOriginalColumn($column->getName()));
+                    $downSteps[] = [$schema->addColumn($tableName, $diff->getOriginalColumn($column->getName()))];
                 } else {
                     $sqlUp[] = sprintf(
                         '-- Drop column %s is not supported with %s. Consider manually handling this operation.',
@@ -152,23 +165,47 @@ final class SchemaDiffGenerator
                 $sqlUp[] = $schema->dropIndex($diff->getOriginalIndex($index->getName()));
                 $sqlUp[] = $schema->createIndex($index);
 
-                $sqlDown[] = $schema->dropIndex($index);
-                $sqlDown[] = $schema->createIndex($diff->getOriginalIndex($index->getName()));
+                $downSteps[] = [
+                    $schema->dropIndex($index),
+                    $schema->createIndex($diff->getOriginalIndex($index->getName())),
+                ];
             }
 
             foreach ($foreignKeyToDrop as $foreignKey) {
                 if ($schema->supportsDropForeignKey()) {
-                    $sqlForeignKeyUp[] = $schema->dropForeignKeyConstraints($tableName, $foreignKey->getName());
+                    $sqlForeignKeyDropUp[] = $schema->dropForeignKeyConstraints($tableName, $foreignKey->getName());
                 }
 
                 if ($schema->supportsAddForeignKey()) {
-                    $sqlForeignKeyDown[] = $schema->createForeignKeyConstraint($tableName, $diff->getOriginalForeignKey($foreignKey->getName()));
+                    $foreignKeyRecreateDownSteps[] = [$schema->createForeignKeyConstraint($tableName, $diff->getOriginalForeignKey($foreignKey->getName()))];
                 }
             }
         }
 
-        $sqlUp = array_merge($sqlUp, $sqlForeignKeyUp);
-        $sqlDown = array_merge($sqlForeignKeyDown, $sqlDown);
+        $sqlUp = array_merge($sqlForeignKeyDropUp, $sqlUp, $sqlForeignKeyUp);
+        $sqlDown = array_merge(
+            $this->reverseSteps($foreignKeyDownSteps),
+            $this->reverseSteps($downSteps),
+            $this->reverseSteps($foreignKeyRecreateDownSteps)
+        );
         return [$sqlUp, $sqlDown];
+    }
+
+    /**
+     * The statements of the steps, from the last step to the first one; the
+     * statements of one step keep their order.
+     *
+     * @param array<array<string>> $steps
+     * @return array<string>
+     */
+    private function reverseSteps(array $steps): array
+    {
+        $statements = [];
+        foreach (array_reverse($steps) as $step) {
+            foreach ($step as $statement) {
+                $statements[] = $statement;
+            }
+        }
+        return $statements;
     }
 }
