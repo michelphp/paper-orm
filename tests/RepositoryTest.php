@@ -236,6 +236,11 @@ class RepositoryTest extends TestCase
             ->toCount();
         $this->assertStrictEquals(4, $countUsers);
 
+        // The parameters of the filter are bound for a count too
+        $this->assertStrictEquals(1, $userRepository->findBy(['id' => 1])->toCount());
+        $this->assertStrictEquals(2, $userRepository->findBy(['id' => [1, 2]])->toCount());
+        $this->assertStrictEquals(0, $userRepository->findBy(['id' => 999])->toCount());
+
 
         $users = $userRepository->findBy()
             ->orderBy('id', 'DESC')

@@ -108,6 +108,7 @@ final class Fetcher
 
     public function toCount(): int
     {
+        $this->queryBuilder->setParams($this->arguments);
         return $this->queryBuilder->getCountResult();
     }
 
