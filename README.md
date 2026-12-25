@@ -80,7 +80,7 @@ The [documentation](https://michelphp.github.io/paper-orm/docs.html) covers conf
 
 ## Status
 
-PaperORM is in **alpha**: the API may still change between `0.x` versions. Bug reports and ideas are welcome in the [issues](https://github.com/michelphp/paper-orm/issues).
+PaperORM is **stable**: no breaking change before `2.0`. Bug reports and ideas are welcome in the [issues](https://github.com/michelphp/paper-orm/issues).
 
 ## License
 
