@@ -57,12 +57,15 @@ final class EntityExplorer
         $isExtractingNamespace = false;
         $isExtractingClass = false;
 
+        $previousToken = null;
+
         foreach (token_get_all($contents) as $token) {
             if (is_array($token) && $token[0] == T_NAMESPACE) {
                 $isExtractingNamespace = true;
             }
 
-            if (is_array($token) && $token[0] == T_CLASS) {
+            // "Repository::class" in an attribute is also a T_CLASS token, but declares nothing
+            if (is_array($token) && $token[0] == T_CLASS && $previousToken !== T_DOUBLE_COLON) {
                 $isExtractingClass = true;
             }
 
@@ -80,6 +83,8 @@ final class EntityExplorer
                     break;
                 }
             }
+
+            $previousToken = is_array($token) ? $token[0] : $token;
         }
 
         if (empty($class)) {
