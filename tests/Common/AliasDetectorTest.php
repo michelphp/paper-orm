@@ -22,6 +22,15 @@ class AliasDetectorTest extends TestCase
     {
         $this->testSimpleQuery();
         $this->testComplexQuery();
+        $this->testLineEndings();
+    }
+
+    private function testLineEndings(): void
+    {
+        foreach (["\n", "\r\n", "\t"] as $blank) {
+            $result = AliasDetector::detect("u.id = o.user_id{$blank}AND u.name = 1");
+            $this->assertEquals(['u' => ['id', 'name'], 'o' => ['user_id']], $result);
+        }
     }
 
     private function testSimpleQuery()

@@ -7,7 +7,8 @@ final class AliasDetector
 
     public static function detect(string $sql): array
     {
-        $sql = str_replace(PHP_EOL, ' ', $sql);
+        // Tabs and every kind of line ending, whatever the system
+        $sql = preg_replace('/\s+/', ' ', $sql);
         $tokens = explode(' ', str_replace([",", "(", ")", ';'], " ", $sql));
         $aliases = [];
 
